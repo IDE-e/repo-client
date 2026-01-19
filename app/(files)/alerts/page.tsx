@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import {
   RefreshCw,
   Bell,
@@ -11,6 +11,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { AlertLevel, AlertEntry } from "@/app/types/type";
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_ALERTS_API_BASE ?? "http://localhost:4000/api";
+// globalPrefix("api") 여부 확인
+
+const ALERTS_URL = `${API_BASE}/alerts`;
 
 const LEVEL_COLOR: Record<AlertLevel, string> = {
   INFO: "#4fc1ff",
@@ -31,10 +37,31 @@ export default function AlertsPage() {
   const [search, setSearch] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
-  const fetchAlerts = async () => {
+  // 서버 필터 조금 활용:
+  // - showAck=false면 ack=false로 서버에서 미확인만 내려받기
+  // - 레벨이 딱 1개만 선택됐을 때만 level=WARN 같은 필터 적용
+  const buildQueryString = useCallback(() => {
+    const params = new URLSearchParams();
+
+    if (!showAck) params.set("ack", "false");
+
+    const selected = (Object.keys(levels) as AlertLevel[]).filter(
+      (k) => levels[k]
+    );
+    if (selected.length === 1) params.set("level", selected[0]);
+
+    const qs = params.toString();
+    return qs ? `?${qs}` : "";
+  }, [levels, showAck]);
+
+  const fetchAlerts = useCallback(async () => {
     setIsLoading(true);
     try {
-      const res = await fetch("/api/alerts");
+      const res = await fetch(`${ALERTS_URL}${buildQueryString()}`, {
+        method: "GET",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store", // 브라우저/프록시 캐시 방지
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const result = await res.json();
       if (result.success) setAlerts(result.data);
@@ -43,18 +70,21 @@ export default function AlertsPage() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [buildQueryString]);
 
   useEffect(() => {
     fetchAlerts();
     const t = setInterval(fetchAlerts, 5000);
     return () => clearInterval(t);
-  }, []);
+  }, [fetchAlerts]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return alerts.filter((a) => {
+      // 레벨은 여전히 클라이언트에서 다중 선택 필터링
       if (!levels[a.level]) return false;
+
+      // showAck=true면 전부 표시, false면 acknowledged는 숨김
       if (!showAck && a.acknowledged) return false;
 
       if (q === "") return true;
@@ -68,13 +98,15 @@ export default function AlertsPage() {
 
   const toggleAck = async (id: number, next: boolean) => {
     try {
-      const res = await fetch("/api/alerts", {
+      const res = await fetch(ALERTS_URL, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, acknowledged: next }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const result = await res.json();
+
+      // Nest 서비스는 { success: true, data: target }를 주고 있어서 기존 로직 그대로 사용
       if (result.success) {
         setAlerts((prev) => prev.map((a) => (a.id === id ? result.data : a)));
       }
@@ -117,7 +149,7 @@ export default function AlertsPage() {
     const s = samples[Math.floor(Math.random() * samples.length)];
 
     try {
-      const res = await fetch("/api/alerts", {
+      const res = await fetch(ALERTS_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(s),
@@ -132,7 +164,7 @@ export default function AlertsPage() {
 
   const clearAlerts = async () => {
     try {
-      const res = await fetch("/api/alerts", { method: "DELETE" });
+      const res = await fetch(ALERTS_URL, { method: "DELETE" });
       const result = await res.json();
       if (result.success) setAlerts([]);
     } catch (e) {
